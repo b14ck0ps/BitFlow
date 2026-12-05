@@ -1,12 +1,10 @@
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible,
+    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
 };
-use windows_sys::core::BOOL;
 use windows_sys::w;
 
 // Sizes at 96 DPI.
@@ -56,41 +54,45 @@ pub fn find() -> Option<Taskbar> {
     }
 }
 
-struct Search {
-    shell: u32,
-    found: Vec<RECT>,
-}
-
+/// Keeps visible taskbar descendants that belong neither to Explorer nor to us.
 fn widgets(bar: HWND) -> Vec<RECT> {
-    let mut search = Search {
-        shell: 0,
-        found: Vec::new(),
-    };
-    // SAFETY: `search` outlives EnumChildWindows, which calls `collect` synchronously with it.
+    let mut windows = Vec::new();
+    descendants(bar, &mut windows);
+    // SAFETY: these calls accept any handle value, stale included; out-pointers are to live locals.
     unsafe {
-        GetWindowThreadProcessId(bar, &mut search.shell);
-        EnumChildWindows(bar, Some(collect), (&raw mut search) as LPARAM);
+        let mut shell = 0;
+        GetWindowThreadProcessId(bar, &mut shell);
+        let ours = GetCurrentProcessId();
+        windows
+            .into_iter()
+            .filter_map(|hwnd| {
+                let mut process = 0;
+                GetWindowThreadProcessId(hwnd, &mut process);
+                let mut rect: RECT = std::mem::zeroed();
+                (process != shell
+                    && process != ours
+                    && IsWindowVisible(hwnd) != 0
+                    && GetWindowRect(hwnd, &mut rect) != 0)
+                    .then_some(rect)
+            })
+            .collect()
     }
-    search.found
 }
 
-/// Keeps visible taskbar children that belong neither to Explorer nor to us.
-unsafe extern "system" fn collect(hwnd: HWND, search: LPARAM) -> BOOL {
-    // SAFETY: `search` is the `&raw mut Search` passed by `widgets`, alive and unaliased for this call.
-    unsafe {
-        let search = &mut *(search as *mut Search);
-        let mut process = 0;
-        GetWindowThreadProcessId(hwnd, &mut process);
-        let mut rect: RECT = std::mem::zeroed();
-        if process != search.shell
-            && process != GetCurrentProcessId()
-            && IsWindowVisible(hwnd) != 0
-            && GetWindowRect(hwnd, &mut rect) != 0
-        {
-            search.found.push(rect);
+/// Walks with `FindWindowExW`: `EnumChildWindows` leaves most of the taskbar's children out
+/// while the Start menu is open.
+fn descendants(parent: HWND, found: &mut Vec<HWND>) {
+    let mut child = std::ptr::null_mut();
+    // The cap ends the walk should another process reorder siblings under us.
+    for _ in 0..256 {
+        // SAFETY: stale or null handles only make the call return null; null filters match any window.
+        child = unsafe { FindWindowExW(parent, child, std::ptr::null(), std::ptr::null()) };
+        if child.is_null() {
+            break;
         }
+        found.push(child);
+        descendants(child, found);
     }
-    1
 }
 
 /// Our window: full taskbar height, right edge just left of the tray and of any widget there.
@@ -159,6 +161,43 @@ mod tests {
 
     fn edges(r: RECT) -> (i32, i32, i32, i32) {
         (r.left, r.top, r.right, r.bottom)
+    }
+
+    #[test]
+    fn walks_nested_windows() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_CHILD, WS_POPUP,
+        };
+        let create = |style, parent| {
+            // SAFETY: a system class and constant arguments; the handle is checked below.
+            unsafe {
+                CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    std::ptr::null(),
+                    style,
+                    0,
+                    0,
+                    1,
+                    1,
+                    parent,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            }
+        };
+        let root = create(WS_POPUP, std::ptr::null_mut());
+        assert!(!root.is_null());
+        let first = create(WS_CHILD, root);
+        let nested = create(WS_CHILD, first);
+        let second = create(WS_CHILD, root);
+        let mut found = Vec::new();
+        descendants(root, &mut found);
+        // SAFETY: `root` was created above on this thread.
+        unsafe { DestroyWindow(root) };
+        assert_eq!(found.len(), 3);
+        assert!([first, nested, second].iter().all(|w| found.contains(w)));
     }
 
     #[test]
