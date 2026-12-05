@@ -1,0 +1,3 @@
+- Add no crates beyond `windows-sys`, and no GUI framework or async runtime.
+- Keep the `windows_subsystem` attribute release-only via `cfg_attr` so debug builds keep a console.
+- Do not implement the v1 non-goals listed in `spec/design.md`.
