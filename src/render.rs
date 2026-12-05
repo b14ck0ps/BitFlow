@@ -1,14 +1,22 @@
+use crate::taskbar::Theme;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
-use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DT_BOTTOM, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DeleteDC,
+    DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, OUT_TT_PRECIS, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows_sys::w;
 
 /// Draws the `up` rate over the `down` rate, each followed by its arrow, and moves the layered window to `rect`.
-pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, light: bool, up: &str, down: &str) -> bool {
+pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, theme: Theme, up: &str, down: &str) -> bool {
     let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
     if width <= 0 || height <= 0 {
         return false;
     }
+    // SAFETY: every GDI object is null-checked, selected out and deleted before returning; `bits` points to a top-down 32-bit DIB of exactly width*height pixels.
     unsafe {
         let dc = CreateCompatibleDC(std::ptr::null_mut());
         if dc.is_null() {
@@ -89,14 +97,10 @@ pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, light: bool, up: &str, down: &str)
         }
         GdiFlush();
 
-        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize);
-        for pixel in pixels {
-            let [b, g, r, _] = pixel.to_le_bytes();
-            // Fully transparent pixels are click-through; 1 keeps the whole rect right-clickable.
-            let a = b.max(g).max(r).max(1);
-            let c = if light { 0 } else { a };
-            *pixel = u32::from_le_bytes([c, c, c, a]);
-        }
+        premultiply(
+            std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize),
+            theme,
+        );
 
         let position = POINT {
             x: rect.left,
@@ -132,5 +136,37 @@ pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, light: bool, up: &str, down: &str)
         DeleteObject(bitmap);
         DeleteDC(dc);
         ok
+    }
+}
+
+/// Turns white-on-black GDI text into premultiplied BGRA: brightness becomes alpha, and the
+/// colour is white on a dark taskbar or black on a light one.
+fn premultiply(pixels: &mut [u32], theme: Theme) {
+    for pixel in pixels {
+        let [blue, green, red, _] = pixel.to_le_bytes();
+        // Fully transparent pixels are click-through; 1 keeps the whole rect right-clickable.
+        let alpha = blue.max(green).max(red).max(1);
+        let colour = match theme {
+            Theme::Light => 0,
+            Theme::Dark => alpha,
+        };
+        *pixel = u32::from_le_bytes([colour, colour, colour, alpha]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Theme, premultiply};
+
+    #[test]
+    fn brightness_becomes_alpha() {
+        // Background, full white text, and a gray antialiased edge.
+        let input = [0x0000_0000, 0x00FF_FFFF, 0x0040_8020];
+        let mut dark = input;
+        premultiply(&mut dark, Theme::Dark);
+        assert_eq!(dark, [0x0101_0101, 0xFFFF_FFFF, 0x8080_8080]);
+        let mut light = input;
+        premultiply(&mut light, Theme::Light);
+        assert_eq!(light, [0x0100_0000, 0xFF00_0000, 0x8000_0000]);
     }
 }

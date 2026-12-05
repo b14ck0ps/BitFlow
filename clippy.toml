@@ -1,0 +1,7 @@
+# BeautifulRust clippy configuration. Copy to your crate or workspace root, next to
+# Cargo.toml, alongside the [lints] block from lints.toml.
+
+# Allow unwrap, expect, and printing in tests, where a panic is the assertion.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true

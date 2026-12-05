@@ -9,6 +9,7 @@ const KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const VALUE: PCWSTR = w!("BitFlow");
 
 pub fn is_enabled() -> bool {
+    // SAFETY: constant NUL-terminated key and value names; null outputs only test existence.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -26,6 +27,7 @@ pub fn is_enabled() -> bool {
 /// Failures are ignored: the menu re-reads the registry, so it shows what really happened.
 pub fn set(on: bool) {
     if !on {
+        // SAFETY: constant NUL-terminated key and value names.
         unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, KEY, VALUE) };
         return;
     }
@@ -38,6 +40,7 @@ pub fn set(on: bool) {
         .chain([quote, 0])
         .collect();
     let bytes = (command.len() * 2) as u32;
+    // SAFETY: `command` is NUL-terminated and `bytes` is its exact length in bytes, terminator included.
     unsafe {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,

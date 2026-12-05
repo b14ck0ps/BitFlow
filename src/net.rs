@@ -19,6 +19,7 @@ fn keep(row: &MIB_IF_ROW2) -> bool {
 }
 
 pub fn totals() -> Option<Vec<Totals>> {
+    // SAFETY: on success `table` holds NumEntries contiguous rows (Table is a flexible array) until FreeMibTable; `rows` is not used after the free.
     unsafe {
         let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
         if GetIfTable2(&mut table) != 0 {
@@ -87,6 +88,7 @@ mod tests {
 
     #[test]
     fn filter_keeps_only_up_hardware() {
+        // SAFETY: MIB_IF_ROW2 is plain data; all-zero is a valid value.
         let mut row: MIB_IF_ROW2 = unsafe { std::mem::zeroed() };
         row.OperStatus = IfOperStatusUp;
         assert!(!keep(&row), "not hardware");

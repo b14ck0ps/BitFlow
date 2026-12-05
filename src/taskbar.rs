@@ -26,6 +26,7 @@ pub struct Taskbar {
 }
 
 pub fn find() -> Option<Taskbar> {
+    // SAFETY: handles are null-checked; out-pointers are to live locals.
     unsafe {
         let bar = FindWindowW(w!("Shell_TrayWnd"), std::ptr::null());
         if bar.is_null() {
@@ -67,6 +68,7 @@ fn widgets(bar: HWND) -> Vec<RECT> {
         shell: 0,
         found: Vec::new(),
     };
+    // SAFETY: `search` outlives EnumChildWindows, which calls `collect` synchronously with it.
     unsafe {
         GetWindowThreadProcessId(bar, &mut search.shell);
         EnumChildWindows(bar, Some(collect), (&raw mut search) as LPARAM);
@@ -76,6 +78,7 @@ fn widgets(bar: HWND) -> Vec<RECT> {
 
 /// Keeps visible taskbar children that do not belong to Explorer.
 unsafe extern "system" fn collect(hwnd: HWND, search: LPARAM) -> BOOL {
+    // SAFETY: `search` is the `&raw mut Search` passed by `widgets`, alive and unaliased for this call.
     unsafe {
         let search = &mut *(search as *mut Search);
         let mut process = 0;
@@ -115,9 +118,17 @@ pub fn place(taskbar: RECT, tray: Option<RECT>, widgets: &[RECT], dpi: u32) -> R
     }
 }
 
-pub fn light_theme() -> bool {
+/// Colour scheme of the taskbar, which decides the text colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+pub fn theme() -> Theme {
     let mut value = 0u32;
     let mut size = size_of::<u32>() as u32;
+    // SAFETY: `value` and `size` describe a live u32 buffer; constant NUL-terminated names.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -129,11 +140,16 @@ pub fn light_theme() -> bool {
             &mut size,
         )
     };
-    status == 0 && value != 0
+    if status == 0 && value != 0 {
+        Theme::Light
+    } else {
+        Theme::Dark
+    }
 }
 
 pub fn fullscreen() -> bool {
     let mut state = 0;
+    // SAFETY: out-pointer is to a live local.
     let ok = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
     ok && [
         QUNS_BUSY,
