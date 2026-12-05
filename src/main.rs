@@ -7,10 +7,12 @@ mod render;
 mod taskbar;
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::CreateMutexW;
@@ -19,21 +21,26 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GW_OWNER, GWLP_HWNDPARENT, GetCursorPos, GetMessageW, GetWindow,
-    GetWindowRect, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MF_CHECKED, MF_STRING, MF_UNCHECKED, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TPM_BOTTOMALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    DispatchMessageW, GW_CHILD, GetCursorPos, GetMessageW, GetParent, GetWindow, GetWindowRect,
+    HWND_TOP, IDC_ARROW, IsWindow, IsWindowVisible, LoadCursorW, MA_NOACTIVATE, MF_CHECKED,
+    MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetTimer,
+    SetWindowPos, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_NULL,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+use windows_sys::core::PCWSTR;
 use windows_sys::w;
 
 const MENU_AUTOSTART: usize = 1;
 const MENU_EXIT: usize = 2;
+const CONTROL_CLASS: PCWSTR = w!("BitFlow");
+const WIDGET_CLASS: PCWSTR = w!("BitFlowWidget");
 
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// The hidden top-level window: owns the timer, the menu and the process lifetime.
+static CONTROL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Everything that decides what is on screen.
 #[derive(PartialEq)]
@@ -51,6 +58,8 @@ struct State {
     down: String,
     theme: taskbar::Theme,
     drawn: Option<Frame>,
+    /// The overlay, a child of the taskbar; dies with it when Explorer restarts.
+    widget: HWND,
 }
 
 thread_local! {
@@ -61,6 +70,7 @@ thread_local! {
             down: String::new(),
             theme: taskbar::Theme::Dark,
             drawn: None,
+            widget: std::ptr::null_mut(),
         })
     };
 }
@@ -89,14 +99,22 @@ fn sample(state: &mut State) {
     state.sample = Some((cur, now));
 }
 
-/// Places, draws and shows or hides the overlay.
-fn refresh(hwnd: HWND, state: &mut State) {
-    let Some(bar) = taskbar::find().filter(|_| !taskbar::fullscreen()) else {
-        // SAFETY: `hwnd` is our window, alive while it receives messages.
-        unsafe { ShowWindow(hwnd, SW_HIDE) };
-        return;
-    };
+/// Keeps the overlay attached to the taskbar, placed and drawn. As a child of the taskbar it
+/// is covered and uncovered together with it, so fullscreen apps need no detection.
+fn refresh(state: &mut State) {
+    let Some(bar) = taskbar::find() else { return };
+    // SAFETY: both calls accept any handle value, stale or null.
+    if unsafe { IsWindow(state.widget) == 0 || GetParent(state.widget) != bar.hwnd } {
+        // SAFETY: as above; destroying a stale handle just fails.
+        unsafe { DestroyWindow(state.widget) };
+        state.widget = create_widget(bar.hwnd);
+        state.drawn = None;
+        if state.widget.is_null() {
+            return;
+        }
+    }
     let rect = taskbar::place(bar.rect, bar.tray, &bar.widgets, bar.dpi);
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
     let frame = Frame {
         edges: [rect.left, rect.top, rect.right, rect.bottom],
         dpi: bar.dpi,
@@ -105,7 +123,15 @@ fn refresh(hwnd: HWND, state: &mut State) {
         down: state.down.clone(),
     };
     if state.drawn.as_ref() != Some(&frame) {
-        let ok = render::draw(hwnd, rect, bar.dpi, state.theme, &state.up, &state.down);
+        let ok = render::draw(
+            state.widget,
+            width,
+            height,
+            bar.dpi,
+            state.theme,
+            &state.up,
+            &state.down,
+        );
         state.drawn = ok.then_some(frame);
     }
     #[cfg(debug_assertions)]
@@ -121,27 +147,56 @@ fn refresh(hwnd: HWND, state: &mut State) {
             state.down
         );
     }
-    // SAFETY: `hwnd` is our window and `bar.hwnd` was just found; a stale handle only makes these calls fail.
+    // SAFETY: `state.widget` and `bar.hwnd` were just checked; out-pointers are to live locals.
     unsafe {
-        // An owned window always stays above its owner, so clicking the taskbar cannot cover
-        // us. Set again whenever Explorer restarts and the taskbar window is new.
-        if GetWindow(hwnd, GW_OWNER) != bar.hwnd {
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, bar.hwnd as isize);
+        let mut current: RECT = std::mem::zeroed();
+        GetWindowRect(state.widget, &mut current);
+        let moved = (current.left, current.top, current.right, current.bottom)
+            != (rect.left, rect.top, rect.right, rect.bottom);
+        // Stay above the taskbar's own content, which can raise itself when clicked.
+        let on_top = GetWindow(bar.hwnd, GW_CHILD) == state.widget;
+        if moved || !on_top || IsWindowVisible(state.widget) == 0 {
+            let mut origin = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            ScreenToClient(bar.hwnd, &mut origin);
+            SetWindowPos(
+                state.widget,
+                HWND_TOP,
+                origin.x,
+                origin.y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
-        );
     }
 }
 
-fn show_menu(hwnd: HWND) {
+fn create_widget(taskbar: HWND) -> HWND {
+    // SAFETY: the class is registered in `main`; a stale parent makes creation return null.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            WIDGET_CLASS,
+            std::ptr::null(),
+            WS_CHILD | WS_CLIPSIBLINGS,
+            0,
+            0,
+            1,
+            1,
+            taskbar,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        )
+    }
+}
+
+/// Opens the menu just above `anchor`, owned by the control window.
+fn show_menu(anchor: HWND) {
+    let owner = CONTROL.load(Ordering::Relaxed);
     // SAFETY: `menu` is checked for null and destroyed before returning; out-pointers are to live locals.
     unsafe {
         let menu = CreatePopupMenu();
@@ -160,25 +215,24 @@ fn show_menu(hwnd: HWND) {
         let mut cursor = POINT { x: 0, y: 0 };
         GetCursorPos(&mut cursor);
         let mut window: RECT = std::mem::zeroed();
-        GetWindowRect(hwnd, &mut window);
+        GetWindowRect(anchor, &mut window);
         // Needed so the menu closes on an outside click.
-        SetForegroundWindow(hwnd);
-        // Opened above the overlay so the per-tick topmost call cannot cover it.
+        SetForegroundWindow(owner);
         let choice = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
             cursor.x,
             window.top,
             0,
-            hwnd,
+            owner,
             std::ptr::null(),
         );
-        PostMessageW(hwnd, WM_NULL, 0, 0);
+        PostMessageW(owner, WM_NULL, 0, 0);
         DestroyMenu(menu);
         match choice as usize {
             MENU_AUTOSTART => autostart::set(!enabled),
             MENU_EXIT => {
-                DestroyWindow(hwnd);
+                DestroyWindow(owner);
             }
             _ => {}
         }
@@ -202,28 +256,51 @@ unsafe fn is_color_change(lparam: LPARAM) -> bool {
         .all(|(i, c)| unsafe { *name.add(i) } == c)
 }
 
-unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// The hidden control window: timer ticks and the broadcasts only top-level windows get.
+unsafe extern "system" fn control_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_TIMER => with_state(|s| {
             sample(s);
-            refresh(hwnd, s);
+            refresh(s);
         }),
-        WM_DISPLAYCHANGE | WM_DPICHANGED => with_state(|s| refresh(hwnd, s)),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => with_state(refresh),
         // SAFETY: WM_SETTINGCHANGE's lparam is null or a NUL-terminated string.
         WM_SETTINGCHANGE if unsafe { is_color_change(lparam) } => with_state(|s| {
             s.theme = taskbar::theme();
-            refresh(hwnd, s);
+            refresh(s);
         }),
-        WM_RBUTTONUP => show_menu(hwnd),
         // SAFETY: no arguments that can be invalid.
         WM_DESTROY => unsafe { PostQuitMessage(0) },
-        m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-            with_state(|s| refresh(hwnd, s));
-        }
+        // Explorer restarted: the old overlay died with the old taskbar.
+        m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => with_state(refresh),
         // SAFETY: forwards the window procedure's own arguments unchanged.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
     0
+}
+
+/// The overlay inside the taskbar: only the right-click menu.
+unsafe extern "system" fn widget_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        // Clicks must not take focus from the taskbar.
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_RBUTTONUP => {
+            show_menu(hwnd);
+            0
+        }
+        // SAFETY: forwards the window procedure's own arguments unchanged.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
 }
 
 fn main() {
@@ -241,19 +318,25 @@ fn main() {
         );
 
         let instance = GetModuleHandleW(std::ptr::null());
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance,
-            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            lpszClassName: w!("BitFlow"),
-            ..std::mem::zeroed()
-        };
-        if RegisterClassW(&class) == 0 {
-            return;
+        for (name, proc) in [
+            (CONTROL_CLASS, control_proc as _),
+            (WIDGET_CLASS, widget_proc as _),
+        ] {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                lpszClassName: name,
+                ..std::mem::zeroed()
+            };
+            if RegisterClassW(&class) == 0 {
+                return;
+            }
         }
-        let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-            w!("BitFlow"),
+        // Never shown.
+        let control = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CONTROL_CLASS,
             w!("BitFlow"),
             WS_POPUP,
             0,
@@ -265,13 +348,14 @@ fn main() {
             instance,
             std::ptr::null(),
         );
-        if hwnd.is_null() || SetTimer(hwnd, 1, 1000, None) == 0 {
+        if control.is_null() || SetTimer(control, 1, 1000, None) == 0 {
             return;
         }
+        CONTROL.store(control, Ordering::Relaxed);
         with_state(|s| {
             s.theme = taskbar::theme();
             sample(s);
-            refresh(hwnd, s);
+            refresh(s);
         });
 
         let mut message: MSG = std::mem::zeroed();

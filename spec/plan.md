@@ -21,15 +21,15 @@ Design: [design.md](design.md). Each step ends in a runnable state with a check.
 - **Check:** `cargo test` passes. A debug build prints rates every second, compared against Task Manager during a download.
 
 ## Step 4 — Overlay window and rendering
-- `main.rs`: named mutex `Local\BitFlow` for a single instance; `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`; register the class; create the window with `WS_POPUP` and `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED`; 1000 ms timer; message loop.
+- `main.rs`: named mutex `Local\BitFlow` for a single instance; `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`; register two classes; create a hidden `WS_POPUP` control window that owns the 1000 ms timer and gets broadcasts; create the overlay as a `WS_CHILD` of `Shell_TrayWnd` with `WS_EX_LAYERED | WS_EX_NOACTIVATE`; message loop. `build.rs` embeds `bitflow.manifest` (Windows 10 `supportedOS`), which layered child windows require.
 - `render.rs`: create a 32-bpp top-down DIB section and a DPI-scaled Segoe UI font. Draw white-on-black with `DrawTextW` (right-aligned, two lines). Convert per pixel: alpha = max(R, G, B); colour = theme colour premultiplied by alpha. Then `UpdateLayeredWindow`. Skip the update if the text and rect are unchanged.
-- Each tick: `SetWindowPos(HWND_TOPMOST, …, SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE)`.
+- Each tick: recreate the overlay if its taskbar parent changed; `SetWindowPos(HWND_TOP, …, SWP_NOACTIVATE|SWP_SHOWWINDOW)` only if it moved, is hidden, or is no longer the taskbar's top child. Skip the taskbar children of our own process when dodging widgets.
 - **Check:** text appears left of the tray, is readable, and stays on top after clicking the taskbar.
 
 ## Step 5 — Robustness
 - `RegisterWindowMessageW("TaskbarCreated")`, plus `WM_DISPLAYCHANGE` and `WM_DPICHANGED`, call `place()`, which rebuilds the font for the new DPI.
 - Theme: read `SystemUsesLightTheme`; on `WM_SETTINGCHANGE` with `lParam == "ImmersiveColorSet"`, re-read and re-render.
-- Fullscreen: on each tick, `SHQueryUserNotificationState` returning `QUNS_BUSY`, `QUNS_RUNNING_D3D_FULL_SCREEN` or `QUNS_PRESENTATION_MODE` hides the window; otherwise it is shown.
+- Fullscreen: nothing to do; the overlay is covered along with the taskbar.
 - **Check:** restart Explorer (`Stop-Process -Name explorer`), switch light/dark, set 150% scaling, play a fullscreen video. The overlay recovers or hides correctly each time.
 
 ## Step 6 — Menu and autostart

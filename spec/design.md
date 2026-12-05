@@ -31,14 +31,14 @@ Status: approved 2026-12-06. Implementation plan: [plan.md](plan.md).
 | # | Decision | Alternatives considered | Why |
 |---|----------|-------------------------|-----|
 | D1 | Show live traffic | Active speed test; both | User choice. Zero bandwidth, no server, always-on value. |
-| D2 | Borderless topmost overlay window on the taskbar | Tray icon + tooltip; deskband | Deskbands were removed in Windows 11. A tray icon is unreadable at a glance. TrafficMonitor uses the same overlay approach. |
+| D2 | Borderless overlay window inside the taskbar | Tray icon + tooltip; deskband | Deskbands were removed in Windows 11. A tray icon is unreadable at a glance. |
 | D3 | `windows-sys` only | Zero crates; GUI/tray crates | User choice. Official, zero-cost bindings with no hand-written struct layouts to get wrong. |
 | D4 | Bytes/s, 1 s refresh | Bits/s; 0.5 s | User choice. Matches Task Manager and browsers. |
 | D5 | Counters from `GetIfTable2`, physical interfaces only | Performance counters (PDH); `GetIfEntry2` per adapter | One call returns every adapter with 64-bit counters. Filtering on `HardwareInterface` drops the filter/WFP/virtual duplicates that would double-count. VPN traffic still rides a physical adapter, so it is counted once. |
 | D6 | Rate = Δbytes / real elapsed time (`GetTickCount64`) | Assume exactly 1000 ms | Timers drift and coalesce; real elapsed time keeps the number honest. |
 | D7 | Per-pixel alpha via `UpdateLayeredWindow` | Colour-key transparency (`LWA_COLORKEY`) | A colour key leaves coloured fringes on anti-aliased text over the Mica taskbar. Rendering white-on-black and using luminance as alpha gives clean, smooth text with about 20 lines of code. |
-| D8 | Make `Shell_TrayWnd` the overlay's owner window; re-assert `HWND_TOPMOST` every tick | Topmost only; parent the window into `Shell_TrayWnd` | Topmost alone left the overlay hidden for up to 1 s after every taskbar click. Windows keeps an owned window above its owner. The overlay survives its owner's process dying and takes the new taskbar on the next tick. Cost: the two threads' input queues are attached, so a hung overlay could stall the taskbar. |
-| D9 | Fullscreen detection via `SHQueryUserNotificationState` | Compare the foreground window rect with the monitor rect | One documented call that covers D3D fullscreen, presentation mode and busy fullscreen apps. |
+| D8 | Overlay is a `WS_CHILD` of `Shell_TrayWnd`, raised to `HWND_TOP` among its children when needed; a hidden top-level control window owns the timer, menu and broadcasts | Topmost popup owned by the taskbar | A child is covered and uncovered with the taskbar in the same frame, so fullscreen apps need no detection. The owned topmost popup lagged behind the taskbar when leaving fullscreen. A layered child needs the Windows 8+ `supportedOS` manifest, embedded by `build.rs`. The child dies with Explorer and is recreated on `TaskbarCreated` or the next tick. Cost: the two threads' input queues are attached, so a hung overlay could stall the taskbar. |
+| D9 | No fullscreen detection: the taskbar hides the child with itself | `SHQueryUserNotificationState` polling; `ABN_FULLSCREENAPP` appbar notification | Polling lagged up to 1 s and `QUNS_BUSY` fired for monitor-sized desktop widget layers. `ABN_FULLSCREENAPP` hid instantly but arrived late when fullscreen ended. |
 | D10 | Single instance via a named mutex | None | Autostart plus a manual launch would otherwise stack two overlays. |
 | D11 | Theme read from `...\Themes\Personalize\SystemUsesLightTheme` and re-read on `WM_SETTINGCHANGE` | Always white text | White text is invisible on a light taskbar. |
 
@@ -50,12 +50,13 @@ A single thread with a standard Win32 message loop. No threads, no async.
 WinMain
  ├─ single-instance mutex ──(exists)──> exit
  ├─ per-monitor-v2 DPI awareness
- ├─ register class, create overlay window (WS_POPUP,
- │    WS_EX_TOOLWINDOW|TOPMOST|NOACTIVATE|LAYERED)
+ ├─ register classes, create hidden control window (WS_POPUP, WS_EX_TOOLWINDOW)
  ├─ SetTimer(1000 ms)
  └─ message loop
-      WM_TIMER          -> net::sample -> rate -> fmt -> render; re-assert topmost; fullscreen check
-      WM_RBUTTONUP      -> popup menu (Start with Windows ✓ / Exit)
+      control: WM_TIMER -> net::sample -> rate -> fmt -> render; (re)create the
+               overlay child (WS_CHILD, WS_EX_LAYERED|NOACTIVATE) in Shell_TrayWnd,
+               keep it placed and on top of the taskbar's children
+      overlay: WM_RBUTTONUP -> popup menu (Start with Windows ✓ / Exit)
       TaskbarCreated,
       WM_DISPLAYCHANGE,
       WM_DPICHANGED     -> taskbar::place
@@ -70,7 +71,7 @@ WinMain
 | `main.rs` | Entry, window class, message loop, menu, wiring | no |
 | `net.rs` | `totals() -> (rx, tx)` via `GetIfTable2`; `rate(prev, cur, ms)` | `rate` and the row filter: yes |
 | `fmt.rs` | `format_rate(bytes_per_sec) -> String` | yes |
-| `taskbar.rs` | Find the taskbar and tray rects, compute our rect, light/dark theme, fullscreen check | rect maths: yes |
+| `taskbar.rs` | Find the taskbar and tray rects, compute our rect, light/dark theme | rect maths: yes |
 | `render.rs` | Draw two lines into a 32-bpp DIB, build alpha, `UpdateLayeredWindow` | no |
 | `autostart.rs` | `is_enabled()`, `set(bool)` on the HKCU Run key | no |
 
@@ -99,7 +100,7 @@ WinMain
 | Explorer restarts | `TaskbarCreated` message, then re-place |
 | Taskbar not found | Hide the window and retry placement each tick |
 | Taskbar auto-hide | Not handled in v1; the overlay stays visible at the bottom edge (accepted) |
-| Fullscreen app in front | `ShowWindow(SW_HIDE)`; show again when it closes |
+| Fullscreen app in front | Covered together with the taskbar; nothing to do |
 | Registry write fails | Menu check state reflects the real registry value afterwards |
 | Second launch | Mutex exists, so exit silently |
 | Exe moved after enabling autostart | Run entry is stale; toggling off and on fixes it (accepted) |

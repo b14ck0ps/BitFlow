@@ -10,9 +10,17 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows_sys::w;
 
-/// Draws the `up` rate over the `down` rate, each followed by its arrow, and moves the layered window to `rect`.
-pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, theme: Theme, up: &str, down: &str) -> bool {
-    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+/// Draws the `up` rate over the `down` rate, each followed by its arrow, into the layered
+/// window at its current position, resizing it to `width` x `height`.
+pub fn draw(
+    hwnd: HWND,
+    width: i32,
+    height: i32,
+    dpi: u32,
+    theme: Theme,
+    up: &str,
+    down: &str,
+) -> bool {
     if width <= 0 || height <= 0 {
         return false;
     }
@@ -102,10 +110,6 @@ pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, theme: Theme, up: &str, down: &str
             theme,
         );
 
-        let position = POINT {
-            x: rect.left,
-            y: rect.top,
-        };
         let size = SIZE {
             cx: width,
             cy: height,
@@ -120,7 +124,7 @@ pub fn draw(hwnd: HWND, rect: RECT, dpi: u32, theme: Theme, up: &str, down: &str
         let ok = UpdateLayeredWindow(
             hwnd,
             std::ptr::null_mut(),
-            &position,
+            std::ptr::null(),
             &size,
             dc,
             &origin,

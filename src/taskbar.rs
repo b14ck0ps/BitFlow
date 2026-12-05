@@ -1,9 +1,7 @@
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Shell::{
-    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId,
     IsWindowVisible,
@@ -76,7 +74,7 @@ fn widgets(bar: HWND) -> Vec<RECT> {
     search.found
 }
 
-/// Keeps visible taskbar children that do not belong to Explorer.
+/// Keeps visible taskbar children that belong neither to Explorer nor to us.
 unsafe extern "system" fn collect(hwnd: HWND, search: LPARAM) -> BOOL {
     // SAFETY: `search` is the `&raw mut Search` passed by `widgets`, alive and unaliased for this call.
     unsafe {
@@ -85,6 +83,7 @@ unsafe extern "system" fn collect(hwnd: HWND, search: LPARAM) -> BOOL {
         GetWindowThreadProcessId(hwnd, &mut process);
         let mut rect: RECT = std::mem::zeroed();
         if process != search.shell
+            && process != GetCurrentProcessId()
             && IsWindowVisible(hwnd) != 0
             && GetWindowRect(hwnd, &mut rect) != 0
         {
@@ -145,18 +144,6 @@ pub fn theme() -> Theme {
     } else {
         Theme::Dark
     }
-}
-
-pub fn fullscreen() -> bool {
-    let mut state = 0;
-    // SAFETY: out-pointer is to a live local.
-    let ok = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
-    ok && [
-        QUNS_BUSY,
-        QUNS_RUNNING_D3D_FULL_SCREEN,
-        QUNS_PRESENTATION_MODE,
-    ]
-    .contains(&state)
 }
 
 #[cfg(test)]
