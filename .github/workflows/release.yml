@@ -1,0 +1,32 @@
+name: release
+
+# Run by hand. The tag is v<version from Cargo.toml>, so bump that before releasing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version and refuse an existing tag
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
+          $tag = "v$version"
+          $found = git ls-remote --tags origin "refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "could not list remote tags" }
+          if ($found) { throw "$tag already exists; bump the version in Cargo.toml" }
+          "TAG=$tag" >> $env:GITHUB_ENV
+
+      - run: cargo test --locked
+
+      - run: cargo build --release --locked
+
+      # Creates the tag on the built commit and attaches the exe.
+      - run: gh release create $env:TAG target/release/bitflow.exe --target $env:GITHUB_SHA --title $env:TAG --generate-notes
