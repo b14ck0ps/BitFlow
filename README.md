@@ -3,6 +3,8 @@
 Live network throughput as two lines of text on the Windows 11 taskbar, left of the tray
 (and left of other programs' taskbar widgets).
 
+![BitFlow on the taskbar: upload and download speed](assets/screenshot.png)
+
 ## Why does this exist?
 
 I had one simple question: *"what is eating my internet?"*
