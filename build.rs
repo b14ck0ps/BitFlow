@@ -14,7 +14,8 @@ fn main() {
     );
 
     println!("cargo:rerun-if-changed=assets/bitflow.ico");
-    let ico = std::fs::read(root.join("assets/bitflow.ico")).expect("assets/bitflow.ico is readable");
+    let ico =
+        std::fs::read(root.join("assets/bitflow.ico")).expect("assets/bitflow.ico is readable");
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     let res = Path::new(&out).join("icon.res");
     std::fs::write(&res, icon_res(&ico)).expect("OUT_DIR is writable");

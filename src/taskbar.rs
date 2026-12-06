@@ -236,7 +236,12 @@ mod tests {
 
     #[test]
     fn vertical_bar_sits_above_tray() {
-        let bar = RECT { left: 0, top: 0, right: 72, bottom: 1080 };
+        let bar = RECT {
+            left: 0,
+            top: 0,
+            right: 72,
+            bottom: 1080,
+        };
         let tray = RECT { top: 900, ..bar };
         assert_eq!(edges(place(bar, Some(tray), &[], 96)), (0, 848, 72, 896));
     }
