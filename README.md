@@ -40,6 +40,7 @@ Right-click the readout for the menu:
 
 - **Start with Windows**: adds or removes `BitFlow` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
   If you move the exe, toggle it off and on again.
+- **Megabits only**: shows every rate in Mb/s instead of auto-scaled bytes. Saved as `Megabits` under `HKCU\Software\BitFlow`.
 - **Exit**
 
 Bottom taskbar on the primary monitor only. See [spec/design.md](spec/design.md).

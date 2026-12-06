@@ -4,8 +4,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DT_BOTTOM, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DeleteDC,
-    DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, GetTextExtentPoint32W, OUT_TT_PRECIS, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, GetTextExtentPoint32W, OUT_TT_PRECIS,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows_sys::w;
@@ -73,7 +73,8 @@ pub fn draw(
         let full = 14 * dpi as i32 / 96;
         let probe = font(w!("Segoe UI Variable Text Semibold"), full);
         let old_font = SelectObject(dc, probe);
-        let needed = [up, down]
+        // A typical widest rate is the floor, so the size stays steady as units change.
+        let needed = ["888 KB/s", up, down]
             .map(|text| {
                 let wide: Vec<u16> = text.encode_utf16().collect();
                 let mut extent = SIZE { cx: 0, cy: 0 };

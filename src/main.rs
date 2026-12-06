@@ -4,6 +4,7 @@ mod autostart;
 mod fmt;
 mod net;
 mod render;
+mod settings;
 mod taskbar;
 
 use std::cell::RefCell;
@@ -35,6 +36,7 @@ use windows_sys::w;
 
 const MENU_AUTOSTART: usize = 1;
 const MENU_EXIT: usize = 2;
+const MENU_MEGABITS: usize = 3;
 const CONTROL_CLASS: PCWSTR = w!("BitFlow");
 const WIDGET_CLASS: PCWSTR = w!("BitFlowWidget");
 
@@ -54,6 +56,8 @@ struct Frame {
 
 struct State {
     sample: Option<(Vec<net::Totals>, u64)>,
+    /// Show every rate in megabits per second instead of auto-scaled bytes; saved in the registry.
+    megabits: bool,
     up: String,
     down: String,
     theme: taskbar::Theme,
@@ -66,6 +70,7 @@ thread_local! {
     static STATE: RefCell<State> = const {
         RefCell::new(State {
             sample: None,
+            megabits: false,
             up: String::new(),
             down: String::new(),
             theme: taskbar::Theme::Dark,
@@ -94,8 +99,13 @@ fn sample(state: &mut State) {
         Some((prev, then)) => net::rate(prev, &cur, now - then),
         None => (0.0, 0.0),
     };
-    state.up = fmt::format_rate(up);
-    state.down = fmt::format_rate(down);
+    let format = if state.megabits {
+        fmt::format_mbps
+    } else {
+        fmt::format_rate
+    };
+    state.up = format(up);
+    state.down = format(down);
     state.sample = Some((cur, now));
 }
 
@@ -211,6 +221,10 @@ fn show_menu(anchor: HWND) {
             MENU_AUTOSTART,
             w!("Start with Windows"),
         );
+        let mut megabits = false;
+        with_state(|state| megabits = state.megabits);
+        let check = if megabits { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, MF_STRING | check, MENU_MEGABITS, w!("Megabits only"));
         AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
         let mut cursor = POINT { x: 0, y: 0 };
         GetCursorPos(&mut cursor);
@@ -231,6 +245,10 @@ fn show_menu(anchor: HWND) {
         DestroyMenu(menu);
         match choice as usize {
             MENU_AUTOSTART => autostart::set(!enabled),
+            MENU_MEGABITS => {
+                settings::set_megabits(!megabits);
+                with_state(|state| state.megabits = !megabits);
+            }
             MENU_EXIT => {
                 DestroyWindow(owner);
             }
@@ -354,6 +372,7 @@ fn main() {
         CONTROL.store(control, Ordering::Relaxed);
         with_state(|s| {
             s.theme = taskbar::theme();
+            s.megabits = settings::megabits();
             sample(s);
             refresh(s);
         });

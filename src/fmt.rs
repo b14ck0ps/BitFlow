@@ -18,9 +18,29 @@ pub fn format_rate(bytes_per_sec: f64) -> String {
     format!("{value:.decimals$} {unit}/s")
 }
 
+/// Bytes per second as megabits per second, 1 Mb = 10^6 bits: always one unit, so the text stays short.
+pub fn format_mbps(bytes_per_sec: f64) -> String {
+    let value = bytes_per_sec.max(0.0) * 8.0 / 1e6;
+    // 9.95 and up would print as "10.0".
+    let decimals = usize::from(value < 9.95);
+    format!("{value:.decimals$} Mb/s")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::format_rate;
+    use super::{format_mbps, format_rate};
+
+    #[test]
+    fn megabits() {
+        for (input, expected) in [
+            (0.0, "0.0 Mb/s"),
+            (125_000.0, "1.0 Mb/s"),
+            (1_250_000.0, "10 Mb/s"),
+            (15_000_000.0, "120 Mb/s"),
+        ] {
+            assert_eq!(format_mbps(input), expected, "{input}");
+        }
+    }
 
     #[test]
     fn boundaries() {
