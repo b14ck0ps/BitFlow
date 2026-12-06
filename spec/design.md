@@ -8,9 +8,9 @@ Status: approved 2026-12-06. Implementation plan: [plan.md](plan.md).
 - **Why:** glanceable "is something using my network?" without opening Task Manager.
 - **Who:** a single user on their own PC.
 - **Stack:** Rust (stable), one dependency: `windows-sys`. No GUI framework, no async runtime.
-- **Behaviour:** bytes/second, auto-scaled (B, KB, MB, GB), refreshed every 1 s, summed over all physical adapters.
-- **v1 features:** right-click menu with **Start with Windows** (toggle) and **Exit**.
-- **Non-goals (v1):** speed test, adapter picker, drag-to-move, history/graphs, settings file, multi-monitor, vertical/top taskbar, installer, auto-update.
+- **Behaviour:** bytes/second, auto-scaled (B, KB, MB, GB), or megabits/second when **Megabits only** is on; refreshed every 1 s, summed over all physical adapters.
+- **Features:** right-click menu with **Start with Windows** (toggle), **Megabits only** (toggle, remembered across restarts) and **Exit**. Bottom or vertical (left/right) taskbar; text shrinks to fit narrow bars.
+- **Non-goals (v1):** speed test, adapter picker, drag-to-move, history/graphs, settings file, multi-monitor, top taskbar, installer, auto-update.
 
 ## 2. Assumptions
 
@@ -24,7 +24,8 @@ Status: approved 2026-12-06. Implementation plan: [plan.md](plan.md).
 | A6 | Built with `cargo build --release`; no signing, no installer. |
 | A7 | Text colour follows the taskbar theme: white on dark, black on light. |
 | A8 | Hidden while a fullscreen app (game, video, presentation) is in front. |
-| A9 | KB = 1024 bytes (Task Manager convention), label stays "KB". |
+| A9 | KB = 1024 bytes (Task Manager convention), label stays "KB". Mb = 10^6 bits (network convention). |
+| A10 | The only persisted setting is `Megabits` (DWORD) under `HKCU\Software\BitFlow`; no settings file. |
 
 ## 3. Decision log
 
@@ -33,13 +34,14 @@ Status: approved 2026-12-06. Implementation plan: [plan.md](plan.md).
 | D1 | Show live traffic | Active speed test; both | User choice. Zero bandwidth, no server, always-on value. |
 | D2 | Borderless overlay window inside the taskbar | Tray icon + tooltip; deskband | Deskbands were removed in Windows 11. A tray icon is unreadable at a glance. |
 | D3 | `windows-sys` only | Zero crates; GUI/tray crates | User choice. Official, zero-cost bindings with no hand-written struct layouts to get wrong. |
-| D4 | Bytes/s, 1 s refresh | Bits/s; 0.5 s | User choice. Matches Task Manager and browsers. |
+| D4 | Bytes/s by default, optional Mb/s, 1 s refresh | Bits/s only; 0.5 s | Bytes match Task Manager and browsers. Mb/s was added as a toggle: one unit keeps the text width steady, which matters on narrow vertical bars. |
 | D5 | Counters from `GetIfTable2`, physical interfaces only | Performance counters (PDH); `GetIfEntry2` per adapter | One call returns every adapter with 64-bit counters. Filtering on `HardwareInterface` drops the filter/WFP/virtual duplicates that would double-count. VPN traffic still rides a physical adapter, so it is counted once. |
 | D6 | Rate = Δbytes / real elapsed time (`GetTickCount64`) | Assume exactly 1000 ms | Timers drift and coalesce; real elapsed time keeps the number honest. |
 | D7 | Per-pixel alpha via `UpdateLayeredWindow` | Colour-key transparency (`LWA_COLORKEY`) | A colour key leaves coloured fringes on anti-aliased text over the Mica taskbar. Rendering white-on-black and using luminance as alpha gives clean, smooth text with about 20 lines of code. |
 | D8 | Overlay is a `WS_CHILD` of `Shell_TrayWnd`, raised to `HWND_TOP` among its children when needed; a hidden top-level control window owns the timer, menu and broadcasts | Topmost popup owned by the taskbar | A child is covered and uncovered with the taskbar in the same frame, so fullscreen apps need no detection. The owned topmost popup lagged behind the taskbar when leaving fullscreen. A layered child needs the Windows 8+ `supportedOS` manifest, embedded by `build.rs`. The child dies with Explorer and is recreated on `TaskbarCreated` or the next tick. Cost: the two threads' input queues are attached, so a hung overlay could stall the taskbar. |
 | D9 | No fullscreen detection: the taskbar hides the child with itself | `SHQueryUserNotificationState` polling; `ABN_FULLSCREENAPP` appbar notification | Polling lagged up to 1 s and `QUNS_BUSY` fired for monitor-sized desktop widget layers. `ABN_FULLSCREENAPP` hid instantly but arrived late when fullscreen ended. |
 | D10 | Single instance via a named mutex | None | Autostart plus a manual launch would otherwise stack two overlays. |
+| D12 | Font size is fitted to the wider of a typical widest rate (`888 KB/s`) and the current text | Fit the current text only; fit the worst case (`1000 KB/s`) | Fitting the current text made the font jump when the unit changed; the worst case made it too small. |
 | D11 | Theme read from `...\Themes\Personalize\SystemUsesLightTheme` and re-read on `WM_SETTINGCHANGE` | Always white text | White text is invisible on a light taskbar. |
 
 ## 4. Architecture
@@ -56,7 +58,7 @@ WinMain
       control: WM_TIMER -> net::sample -> rate -> fmt -> render; (re)create the
                overlay child (WS_CHILD, WS_EX_LAYERED|NOACTIVATE) in Shell_TrayWnd,
                keep it placed and on top of the taskbar's children
-      overlay: WM_RBUTTONUP -> popup menu (Start with Windows ✓ / Exit)
+      overlay: WM_RBUTTONUP -> popup menu (Start with Windows ✓ / Megabits only ✓ / Exit)
       TaskbarCreated,
       WM_DISPLAYCHANGE,
       WM_DPICHANGED     -> taskbar::place
@@ -70,10 +72,11 @@ WinMain
 |------|----------------|-----------------|
 | `main.rs` | Entry, window class, message loop, menu, wiring | no |
 | `net.rs` | `totals() -> (rx, tx)` via `GetIfTable2`; `rate(prev, cur, ms)` | `rate` and the row filter: yes |
-| `fmt.rs` | `format_rate(bytes_per_sec) -> String` | yes |
+| `fmt.rs` | `format_rate(bytes_per_sec)`, `format_mbps(bytes_per_sec)` -> String | yes |
 | `taskbar.rs` | Find the taskbar and tray rects, compute our rect, light/dark theme | rect maths: yes |
 | `render.rs` | Draw two lines into a 32-bpp DIB, build alpha, `UpdateLayeredWindow` | no |
 | `autostart.rs` | `is_enabled()`, `set(bool)` on the HKCU Run key | no |
+| `settings.rs` | `megabits()`, `set_megabits(bool)` on `HKCU\Software\BitFlow` | no |
 
 ## 5. Data flow (each tick)
 
