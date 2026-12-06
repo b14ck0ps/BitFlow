@@ -9,6 +9,7 @@ use windows_sys::w;
 
 // Sizes at 96 DPI.
 const WIDTH: i32 = 88;
+const HEIGHT: i32 = 48;
 const GAP: i32 = 4;
 const FALLBACK_TRAY: i32 = 250;
 
@@ -98,6 +99,26 @@ fn descendants(parent: HWND, found: &mut Vec<HWND>) {
 /// Our window: full taskbar height, right edge just left of the tray and of any widget there.
 pub fn place(taskbar: RECT, tray: Option<RECT>, widgets: &[RECT], dpi: u32) -> RECT {
     let scale = |v: i32| v * dpi as i32 / 96;
+    if taskbar.bottom - taskbar.top > taskbar.right - taskbar.left {
+        // Stacks the overlay above the tray and above any widget there.
+        let tray_top = tray
+            .filter(|t| t.bottom > t.top && t.top > taskbar.top && t.top < taskbar.bottom)
+            .map_or(taskbar.bottom - scale(FALLBACK_TRAY), |t| t.top);
+        let mut bottom = tray_top - scale(GAP);
+        let half = (taskbar.bottom - taskbar.top) / 2;
+        while let Some(w) = widgets.iter().find(|w| {
+            let height = w.bottom - w.top;
+            height > 0 && height < half && w.top < bottom && w.bottom > bottom - scale(HEIGHT)
+        }) {
+            bottom = w.top - scale(GAP);
+        }
+        return RECT {
+            left: taskbar.left,
+            top: bottom - scale(HEIGHT),
+            right: taskbar.right,
+            bottom,
+        };
+    }
     let tray_left = tray
         .filter(|t| t.right > t.left && t.left > taskbar.left && t.left < taskbar.right)
         .map_or(taskbar.right - scale(FALLBACK_TRAY), |t| t.left);
@@ -211,6 +232,13 @@ mod tests {
             edges(place(BAR, Some(tray), &[], 144)),
             (1462, 1032, 1594, 1080)
         );
+    }
+
+    #[test]
+    fn vertical_bar_sits_above_tray() {
+        let bar = RECT { left: 0, top: 0, right: 72, bottom: 1080 };
+        let tray = RECT { top: 900, ..bar };
+        assert_eq!(edges(place(bar, Some(tray), &[], 96)), (0, 848, 72, 896));
     }
 
     #[test]

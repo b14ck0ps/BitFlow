@@ -4,7 +4,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
     DIB_RGB_COLORS, DT_BOTTOM, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DeleteDC,
-    DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, OUT_TT_PRECIS, SelectObject, SetBkMode,
+    DeleteObject, DrawTextW, FW_NORMAL, GdiFlush, GetTextExtentPoint32W, OUT_TT_PRECIS, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
@@ -51,9 +51,9 @@ pub fn draw(
         }
         // Same face and size as the neighbouring taskbar widgets. Grayscale antialiasing:
         // ClearType colour fringes would corrupt the alpha mask.
-        let font = |face| {
+        let font = |face, px: i32| {
             CreateFontW(
-                -(14 * dpi as i32 / 96),
+                -px,
                 0,
                 0,
                 0,
@@ -69,14 +69,31 @@ pub fn draw(
                 face,
             )
         };
-        let value_font = font(w!("Segoe UI Variable Text Semibold"));
-        let arrow_font = font(w!("Segoe UI Variable Text"));
+        // Full size, shrunk only when the wider line plus its arrow column overflows (narrow bars).
+        let full = 14 * dpi as i32 / 96;
+        let probe = font(w!("Segoe UI Variable Text Semibold"), full);
+        let old_font = SelectObject(dc, probe);
+        let needed = [up, down]
+            .map(|text| {
+                let wide: Vec<u16> = text.encode_utf16().collect();
+                let mut extent = SIZE { cx: 0, cy: 0 };
+                GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut extent);
+                extent.cx
+            })
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+            + full;
+        let px = full * width.min(needed) / needed;
+        let value_font = font(w!("Segoe UI Variable Text Semibold"), px);
+        let arrow_font = font(w!("Segoe UI Variable Text"), px);
         let old_bitmap = SelectObject(dc, bitmap);
-        let old_font = SelectObject(dc, value_font);
+        SelectObject(dc, value_font);
+        DeleteObject(probe);
         SetBkMode(dc, TRANSPARENT as i32);
 
         let middle = height / 2;
-        let column = 14 * dpi as i32 / 96; // arrow plus the space before it
+        let column = px; // arrow plus the space before it
         for (value, arrow, top, bottom, align) in [
             (up, "↑", 0, middle, DT_BOTTOM),
             (down, "↓", middle, height, DT_TOP),
